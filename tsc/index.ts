@@ -314,6 +314,20 @@ const cacheDevice = (bluetooth: Bluetooth, fresh: NativeDevice): NativeDevice =>
     return fresh;
 };
 
+const ensureLifecycle = (bluetooth: Bluetooth): void => {
+    const state = stateFor(bluetooth);
+    if (state.lifecycleStarted) {
+        return;
+    }
+    state.lifecycleStarted = true;
+    state.emitter.addDisconnect(state.adapterIndex, id => {
+        const device = state.deviceCache.get(`${state.adapterIndex}:${id}`);
+        if (device && device.gatt.connected) {
+            dispatchDisconnect(bluetooth, device);
+        }
+    }).catch(() => undefined);
+};
+
 const dispatchDisconnect = (bluetooth: Bluetooth, device: NativeDevice): void => {
     stopDeviceNotifications(device);
     device.gatt.connected = false;
@@ -513,6 +527,10 @@ const patchNativePrototypes = (): void => {
         await pendingDisconnects.get(device);
         await this.nativeConnect();
         this.connected = true;
+        const bluetooth = deviceOwners.get(device);
+        if (bluetooth) {
+            ensureLifecycle(bluetooth);
+        }
         return this;
     };
     gattPrototype.disconnect = function disconnect(this: NativeGATTServer): void {

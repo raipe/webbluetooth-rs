@@ -12,6 +12,7 @@ use napi::{
 use napi::{Error, Result};
 use napi_derive::napi;
 use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, Duration};
 
@@ -36,17 +37,26 @@ fn watch_task_guard(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+// One Adapter instance per adapter for the life of the process. btleplug sends a peripheral's events
+// (DeviceConnected, DeviceDisconnected) to the event stream of the Adapter instance the peripheral came
+// from, so the instance whose events() are watched must be the one that scans and connects.
+static ADAPTERS: OnceCell<Vec<btleplug::platform::Adapter>> = OnceCell::const_new();
+
 async fn adapter(adapterIndex: u32) -> Result<btleplug::platform::Adapter> {
-    let manager = Manager::new()
-        .await
-        .map_err(|err| Error::from_reason(format!("adapter error: {err}")))?;
-    let adapters = manager
-        .adapters()
-        .await
-        .map_err(|err| Error::from_reason(format!("adapter error: {err}")))?;
+    let adapters = ADAPTERS
+        .get_or_try_init(|| async {
+            let manager = Manager::new()
+                .await
+                .map_err(|err| Error::from_reason(format!("adapter error: {err}")))?;
+            manager
+                .adapters()
+                .await
+                .map_err(|err| Error::from_reason(format!("adapter error: {err}")))
+        })
+        .await?;
     adapters
-        .into_iter()
-        .nth(adapterIndex as usize)
+        .get(adapterIndex as usize)
+        .cloned()
         .ok_or_else(|| Error::from_reason("adapter error: adapter not found"))
 }
 
